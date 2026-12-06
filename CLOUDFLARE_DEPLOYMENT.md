@@ -33,7 +33,7 @@ export default nextConfig;
 
 - **Build command:** `npm run build`
 - **Build output directory:** `out`
-- **Node version:** `20.9.0` (or set via `.nvmrc`)
+- **Node version:** `22.23.5` (set via `.nvmrc`)
 
 ### 3. Note about the Contact API:
 
