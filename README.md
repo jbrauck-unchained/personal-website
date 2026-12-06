@@ -9,7 +9,7 @@ Modern, professional portfolio website showcasing my work as a Product Manager a
 - ⚡ Built with Next.js 14+ and TypeScript
 - 🎭 Smooth animations with Framer Motion
 - 🔄 Live GitHub activity feed
-- 📧 Contact form integration
+- 📧 Contact section with email and social links
 - 🌐 Deployed to brauckmann.xyz via Cloudflare
 
 ## Tech Stack
@@ -49,7 +49,6 @@ npm start
 
 ```
 ├── app/
-│   ├── api/contact/     # Contact form API route
 │   ├── layout.tsx       # Root layout with theme provider
 │   ├── page.tsx         # Home page
 │   └── globals.css      # Global styles
