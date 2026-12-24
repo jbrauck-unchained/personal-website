@@ -5,6 +5,7 @@ import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://brauckmann.xyz"),
   title: "Joe Brauckmann | Senior Product Manager",
   description:
     "Joe Brauckmann is a Senior Product Manager at Unchained. Work across quality, release systems, mobile apps, and the client journey.",

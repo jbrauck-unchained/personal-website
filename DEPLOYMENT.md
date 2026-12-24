@@ -77,14 +77,17 @@ Cloudflare Pages will automatically:
 
 ## Environment Variables (Optional)
 
-If you want to integrate a real email service for the contact form later:
+The site is a static export, so Next.js API routes don't run in production. If you want a
+working contact form later, add a Cloudflare Pages Function under `functions/` (for example
+`functions/api/contact.ts`) that calls an email service, and set its API key in
+Cloudflare Pages → Settings → Variables and Secrets.
 
-1. In Cloudflare Pages → Settings → Environment Variables
-2. Add these variables:
-   - `EMAIL_SERVICE_API_KEY` (for SendGrid, Resend, etc.)
-   - `CONTACT_EMAIL` (your email address)
+## Security Headers
 
-3. Update `/app/api/contact/route.ts` to use the email service
+`public/_headers` sets the security headers (Content-Security-Policy, framing, HSTS and
+others) that Cloudflare Pages sends with every response. If you add a script, font, image or
+API from another domain, add that domain to the matching directive in the
+Content-Security-Policy line, or the browser will block it.
 
 ## Monitoring
 

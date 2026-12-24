@@ -44,7 +44,6 @@ export default function About() {
               <span className="principle-index">0{index + 1}</span>
               <h3>{principle.title}</h3>
               <p>{principle.body}</p>
-              <div className="route-segment" aria-hidden="true" />
             </article>
           ))}
         </div>
