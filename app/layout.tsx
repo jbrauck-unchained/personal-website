@@ -3,6 +3,7 @@ import "./globals.css";
 import { ThemeProvider } from "@/components/ThemeProvider";
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://brauckmann.xyz"),
   title: "Joe Brauckmann | Senior Product Manager",
   description:
     "Joe Brauckmann is a Senior Product Manager at Unchained. Work across quality, release systems, mobile apps, and the client journey.",

@@ -1,5 +1,11 @@
 const projects = [
   {
+    title: "Grand Satoshi Exchange",
+    description:
+      "A bitcoin multisig wallet styled after RuneScape's Grand Exchange.",
+    href: "https://github.com/jbrauck-unchained/grand-satoshi-exchange",
+  },
+  {
     title: "Bitcoin Miner",
     description: "A browser tool for understanding proof of work.",
     href: "https://jbrauck-unchained.github.io/bitcoin-miner/",
