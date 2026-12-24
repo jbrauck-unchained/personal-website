@@ -46,7 +46,8 @@
   min-width: 0;
 }
 
-.mc button {
+/* :where keeps this reset weaker than the button classes below */
+.mc :where(button) {
   font: inherit;
   color: inherit;
 }
@@ -328,6 +329,11 @@
   color: var(--on);
   font-weight: 600;
   cursor: pointer;
+}
+
+.mc-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .mc-btn.alt {

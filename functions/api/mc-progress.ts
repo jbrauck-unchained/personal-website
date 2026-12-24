@@ -172,6 +172,9 @@ export async function onRequestPut(context: Context): Promise<Response> {
   } catch {
     return json({ error: "bad_json" }, 400);
   }
+  // The page says whose answers it is saving. If someone else has signed in since, refuse.
+  const owner = body && typeof body === "object" ? (body as { email?: unknown }).email : undefined;
+  if (typeof owner !== "string" || owner.toLowerCase() !== auth.email) return json({ error: "different_account" }, 409);
   const data = body && typeof body === "object" ? (body as { data?: unknown }).data : undefined;
   if (!data || typeof data !== "object" || Array.isArray(data)) return json({ error: "bad_data" }, 400);
   await auth.kv.put(auth.key, JSON.stringify({ data, savedAt: Date.now() }));

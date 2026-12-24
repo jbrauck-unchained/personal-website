@@ -13,6 +13,8 @@ marked `noindex`.
   supported for "something else".
 - The chain at the top shows every link. A broken link makes the links that depend on it hang
   (dimmed); a link that held after digging in gets a gold weld.
+- "Reinforced" is only given when the reader opened a sticking point or wrote their own note.
+- The current card is in the URL (`#step-3-judge`), so Back, Forward and reload keep your place.
 - "Listen" reads the current card aloud using the browser's built-in speech.
 
 Files:
@@ -34,6 +36,11 @@ to them) and their progress saves to their login, so it follows them across devi
 is stored in KV under a SHA-256 hash of their email. There is no page or endpoint that shows
 one person's progress to anyone else. The account owner can still open the KV namespace in the
 Cloudflare dashboard.
+
+Each signed-in person's progress also has its own copy in the browser, so people sharing a
+browser don't see or save over each other's answers. Answers saved before sign-in was turned on
+are only added to a login if the reader says they're theirs. Signing out from the page removes the
+browser copy once it has been saved to the login.
 
 This assumes the site is a Cloudflare **Pages** project (as `CLOUDFLARE_DEPLOYMENT.md`
 describes), since Pages builds the `functions/` folder automatically. If it's a Workers

@@ -71,7 +71,7 @@ export const PARTS: { n: string; t: string; done: string }[] = [
   {
     n: "VI",
     t: "Where it all leads",
-    done: "That's the whole chain. God's aim isn't nicer people but new ones.",
+    done: "God's aim isn't nicer people but new ones.",
   },
 ];
 
@@ -468,7 +468,7 @@ export const STEPS: Step[] = [
       },
       {
         k: "The dying-and-rising myths mean it was copied",
-        a: "Lewis knew those myths well; he studied them for a living. He turns the argument around. If God was preparing humanity, you'd expect hints of the true story in human imagination; Lewis calls them good dreams. The difference is that the Gospel story is set in a real place and time, under a named Roman governor, with eyewitnesses. Myth says “once upon a time.” The Gospels say “under Pontius Pilate.”",
+        a: "Lewis knew those myths well; he studied them for a living. He turns the argument around. If God was preparing humanity, you'd expect hints of the true story in human imagination; Lewis calls them good dreams. The difference is that the Gospel story is set in a real place and time, with eyewitnesses. Myth says “once upon a time.” The Gospels name the Roman governor who handed him over to be crucified: Pontius Pilate.",
         t: "Is a story less likely to be true because people had long hoped for something like it?",
         c: "Many scholars think the parallels between Jesus and pagan dying gods are weaker than both popular skeptics and Lewis assumed.",
       },

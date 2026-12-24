@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -21,7 +22,10 @@ import {
 } from "./content";
 
 const N = STEPS.length;
+/** Progress saved without a sign-in. Signed-in progress is kept under LOCAL_KEY:<email>. */
 const LOCAL_KEY = "mc-session-v2";
+/** Set once anyone has signed in on this browser */
+const SIGNED_IN_KEY = "mc-session-signed-in";
 const API = "/api/mc-progress";
 
 /* ---------- Progress store (localStorage, synced to the login when available) ---------- */
@@ -42,17 +46,28 @@ type Progress = {
 };
 
 type Sync = {
-  mode: "checking" | "cloud" | "local" | "expired";
+  /**
+   * expired: signed out while reading, or before loading (then email is empty)
+   * switched: someone else signed in from another tab
+   * offline: a signed-in browser couldn't reach the progress service
+   */
+  mode: "checking" | "cloud" | "local" | "expired" | "switched" | "offline";
   email: string;
   status: "idle" | "saving" | "saved" | "error";
 };
 
-type Snapshot = { p: Progress; sync: Sync };
+type Snapshot = {
+  p: Progress;
+  sync: Sync;
+  /** progress found in this browser from before sign-in, which may not be this person's */
+  claim: Progress | null;
+};
 
 const EMPTY: Progress = { a: {}, v: {}, doubt: {}, r: {}, note: {}, t: 0 };
 const SERVER_SNAPSHOT: Snapshot = {
   p: EMPTY,
   sync: { mode: "checking", email: "", status: "idle" },
+  claim: null,
 };
 
 const isVerdict = (x: unknown): x is Verdict => x === "h" || x === "u" || x === "b";
@@ -77,29 +92,42 @@ function sanitize(x: unknown): Progress {
   return { a, v, doubt, r, note, t: typeof o.t === "number" ? o.t : 0 };
 }
 
-let snap: Snapshot | null = null;
+const hasContent = (p: Progress) =>
+  [p.a, p.v, p.note].some((rec) => Object.keys(rec).length > 0);
+
+let snap: Snapshot = SERVER_SNAPSHOT;
+/** Where this person's progress is saved; null until we know who is reading */
+let storeKey: string | null = null;
 const listeners = new Set<() => void>();
 let syncStarted = false;
 let pushTimer: ReturnType<typeof setTimeout> | undefined;
 
-function readLocal(): Progress {
+function readLocal(key: string): Progress {
   try {
-    return sanitize(JSON.parse(localStorage.getItem(LOCAL_KEY) || "null"));
+    return sanitize(JSON.parse(localStorage.getItem(key) || "null"));
   } catch {
     return EMPTY;
   }
 }
 
 function writeLocal(p: Progress) {
+  if (!storeKey) return;
   try {
-    localStorage.setItem(LOCAL_KEY, JSON.stringify(p));
+    localStorage.setItem(storeKey, JSON.stringify(p));
   } catch {
     // Storage can be unavailable (private mode); the session still works for this visit.
   }
 }
 
+function removeLocal(key: string) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Nothing was saved if storage is unavailable.
+  }
+}
+
 function getSnapshot(): Snapshot {
-  if (!snap) snap = { p: readLocal(), sync: { mode: "checking", email: "", status: "idle" } };
   return snap;
 }
 
@@ -121,10 +149,11 @@ function setSync(patch: Partial<Sync>) {
 }
 
 function commit(update: (p: Progress) => Progress) {
+  if (!storeKey) return;
   const s = getSnapshot();
   const p = { ...update(s.p), t: Date.now() };
   writeLocal(p);
-  emit({ ...s, p });
+  emit({ ...s, p, claim: null });
   schedulePush();
 }
 
@@ -142,8 +171,12 @@ async function push() {
       credentials: "same-origin",
       redirect: "manual",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ data: getSnapshot().p }),
+      body: JSON.stringify({ email: getSnapshot().sync.email, data: getSnapshot().p }),
     });
+    if (res.status === 409) {
+      setSync({ mode: "switched", status: "error" });
+      return;
+    }
     if (res.type === "opaqueredirect" || res.status === 401) {
       setSync({ mode: "expired", status: "error" });
       return;
@@ -152,6 +185,60 @@ async function push() {
   } catch {
     setSync({ status: "error" });
   }
+}
+
+/** No sign-in service here (local dev, or not configured yet): keep progress on this device. */
+function openOnDevice() {
+  storeKey = LOCAL_KEY;
+  emit({ p: readLocal(LOCAL_KEY), sync: { mode: "local", email: "", status: "idle" }, claim: null });
+}
+
+/** We can't tell who is reading. If people sign in on this browser, don't guess. */
+function openUnknown() {
+  let signedInBefore = false;
+  try {
+    signedInBefore = localStorage.getItem(SIGNED_IN_KEY) === "1";
+  } catch {
+    // Storage unavailable: nothing saved here to mix up.
+  }
+  if (signedInBefore) setSync({ mode: "offline" });
+  else openOnDevice();
+}
+
+function openAccount(email: string, remote: Progress) {
+  storeKey = `${LOCAL_KEY}:${email}`;
+  const mine = readLocal(storeKey);
+  const p = remote.t > mine.t ? remote : mine;
+  try {
+    localStorage.setItem(SIGNED_IN_KEY, "1");
+  } catch {
+    // Storage unavailable: progress still saves to the login.
+  }
+  writeLocal(p);
+  const unclaimed = p.t === 0 ? readLocal(LOCAL_KEY) : EMPTY;
+  emit({
+    p,
+    sync: { mode: "cloud", email, status: "saved" },
+    claim: hasContent(unclaimed) ? unclaimed : null,
+  });
+  if (mine.t > remote.t) schedulePush();
+}
+
+function claimProgress() {
+  const { claim } = getSnapshot();
+  if (!claim) return;
+  commit(() => claim);
+  removeLocal(LOCAL_KEY);
+}
+
+function dismissClaim() {
+  emit({ ...getSnapshot(), claim: null });
+}
+
+/** Leave no copy behind on a shared browser, unless it hasn't reached the login yet. */
+function forgetOnSignOut() {
+  const { sync } = getSnapshot();
+  if (storeKey && sync.mode === "cloud" && sync.status === "saved") removeLocal(storeKey);
 }
 
 async function startSync() {
@@ -163,26 +250,24 @@ async function startSync() {
       cache: "no-store",
       redirect: "manual",
       headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(8000),
     });
     if (res.type === "opaqueredirect" || res.status === 401) {
       setSync({ mode: "expired" });
       return;
     }
-    if (!res.ok) throw new Error(String(res.status));
-    const body = (await res.json()) as { email?: unknown; data?: unknown };
-    const email = typeof body.email === "string" ? body.email : "";
-    const remote = body.data ? sanitize(body.data) : null;
-    const local = getSnapshot().p;
-    if (remote && remote.t > local.t) {
-      writeLocal(remote);
-      emit({ p: remote, sync: { mode: "cloud", email, status: "saved" } });
-    } else {
-      setSync({ mode: "cloud", email, status: "saved" });
-      if (local.t > (remote?.t ?? 0)) schedulePush();
+    const isJson = (res.headers.get("content-type") || "").includes("application/json");
+    if (res.status === 404 || (res.ok && !isJson)) {
+      openOnDevice();
+      return;
     }
+    const body = (await res.json()) as { email?: unknown; data?: unknown; error?: unknown };
+    if (body.error === "not_configured") openOnDevice();
+    else if (res.ok && typeof body.email === "string" && body.email)
+      openAccount(body.email, sanitize(body.data));
+    else openUnknown();
   } catch {
-    // No sign-in service here (local dev, or not configured yet): keep progress on this device.
-    setSync({ mode: "local" });
+    openUnknown();
   }
 }
 
@@ -224,7 +309,9 @@ function hangingFrom(p: Progress, n: number) {
   return brokenSteps(p).filter((b) => DOWN[b].includes(n));
 }
 
-const reinforced = (p: Progress, n: number) => p.v[n] === "h" && !!p.doubt[n];
+/** Held after a doubt the reader actually dug into: opened a sticking point or wrote their own */
+const reinforced = (p: Progress, n: number) =>
+  p.v[n] === "h" && !!p.doubt[n] && ((p.r[n] || []).length > 0 || !!p.note[n]?.trim());
 
 function firstOpen(p: Progress) {
   for (let n = 1; n <= N; n++) if (!p.v[n]) return n;
@@ -280,6 +367,62 @@ type View =
   | { k: "step"; n: number; ph: Phase; ri?: number }
   | { k: "part"; p: number }
   | { k: "chain" };
+
+/* The current card lives in the URL hash, so Back, Forward and reload all land on the right card. */
+
+const PHASES: Phase[] = ["ask", "learn", "judge", "dig", "deep", "own"];
+
+function toHash(v: View) {
+  if (v.k === "home") return "";
+  if (v.k === "chain") return "#chain";
+  if (v.k === "part") return `#part-${v.p + 1}`;
+  return `#step-${v.n}-${v.ph}${v.ph === "deep" ? `-${(v.ri ?? 0) + 1}` : ""}`;
+}
+
+function fromHash(hash: string): View {
+  if (hash === "#chain") return { k: "chain" };
+  const part = /^#part-(\d+)$/.exec(hash);
+  if (part && PARTS[Number(part[1]) - 1]) return { k: "part", p: Number(part[1]) - 1 };
+  const step = /^#step-(\d+)-([a-z]+)(?:-(\d+))?$/.exec(hash);
+  if (step) {
+    const n = Number(step[1]);
+    const ph = PHASES.find((x) => x === step[2]);
+    if (STEPS[n - 1] && ph) {
+      if (ph !== "deep") return { k: "step", n, ph };
+      const ri = Number(step[3] ?? 0) - 1;
+      return STEPS[n - 1].d[ri] ? { k: "step", n, ph, ri } : { k: "step", n, ph: "dig" };
+    }
+  }
+  return { k: "home" };
+}
+
+const hashListeners = new Set<() => void>();
+
+function subscribeHash(l: () => void) {
+  hashListeners.add(l);
+  window.addEventListener("popstate", l);
+  return () => {
+    hashListeners.delete(l);
+    window.removeEventListener("popstate", l);
+  };
+}
+
+const urlFor = (hash: string) => window.location.pathname + window.location.search + hash;
+
+function pushView(v: View) {
+  const from = window.location.hash;
+  const to = toHash(v);
+  if (from === to) return;
+  window.history.pushState({ mcFrom: from }, "", urlFor(to));
+  hashListeners.forEach((l) => l());
+}
+
+/** The on-page Back: step back through history when that's where it leads, so the two agree. */
+function backTo(v: View) {
+  const state = window.history.state as { mcFrom?: unknown } | null;
+  if (state?.mcFrom === toHash(v)) window.history.back();
+  else pushView(v);
+}
 
 type LinkState = { v?: Verdict; seen: boolean; hard: boolean; hang: boolean };
 
@@ -471,8 +614,13 @@ function Listen({
 }
 
 export default function Session() {
-  const { p, sync } = useStore();
-  const [view, setView] = useState<View>({ k: "home" });
+  const { p, sync, claim } = useStore();
+  const hash = useSyncExternalStore(
+    subscribeHash,
+    () => window.location.hash,
+    () => "",
+  );
+  const view = useMemo(() => fromHash(hash), [hash]);
   const [skeptic, setSkeptic] = useState(false);
   const [copyText, setCopyText] = useState("");
   const [copied, setCopied] = useState(false);
@@ -497,13 +645,28 @@ export default function Session() {
     head.current?.focus({ preventScroll: true });
   }, [viewKey]);
 
-  const go = (v: View) => {
-    speech.stop();
+  const { stop: stopSpeech } = speech;
+  const clearCard = useCallback(() => {
+    stopSpeech();
     setSkeptic(false);
     setArmed(false);
     setCopied(false);
     setCopyText("");
-    setView(v);
+  }, [stopSpeech]);
+
+  useEffect(() => {
+    window.addEventListener("popstate", clearCard);
+    return () => window.removeEventListener("popstate", clearCard);
+  }, [clearCard]);
+
+  const go = (v: View) => {
+    clearCard();
+    pushView(v);
+  };
+
+  const goBack = (v: View) => {
+    clearCard();
+    backTo(v);
   };
 
   const openStep = (n: number) => go({ k: "step", n, ph: p.v[n] ? "judge" : "ask" });
@@ -543,13 +706,13 @@ export default function Session() {
   };
 
   const back = () => {
-    if (view.k !== "step") return go({ k: "home" });
+    if (view.k !== "step") return goBack({ k: "home" });
     const { n, ph } = view;
-    if (ph === "ask") return n > 1 ? go({ k: "step", n: n - 1, ph: "judge" }) : go({ k: "home" });
-    if (ph === "learn") return go({ k: "step", n, ph: "ask" });
-    if (ph === "judge") return go({ k: "step", n, ph: "learn" });
-    if (ph === "dig") return go({ k: "step", n, ph: "judge" });
-    return go({ k: "step", n, ph: "dig" });
+    if (ph === "ask") return n > 1 ? goBack({ k: "step", n: n - 1, ph: "judge" }) : goBack({ k: "home" });
+    if (ph === "learn") return goBack({ k: "step", n, ph: "ask" });
+    if (ph === "judge") return goBack({ k: "step", n, ph: "learn" });
+    if (ph === "dig") return goBack({ k: "step", n, ph: "judge" });
+    return goBack({ k: "step", n, ph: "dig" });
   };
 
   const links: LinkState[] = STEPS.map((_, i) => {
@@ -566,18 +729,18 @@ export default function Session() {
   const started = Object.keys(p.a).length + Object.keys(p.v).length > 0;
   const next = firstOpen(p);
 
-  const syncLabel =
-    sync.mode === "checking"
-      ? "Checking sign-in"
-      : sync.mode === "expired"
-        ? "Sign-in expired"
-        : sync.mode === "local"
-          ? "Saved on this device"
-          : sync.status === "saving"
-            ? "Saving"
-            : sync.status === "error"
-              ? "Saved on this device"
-              : "Saved";
+  /** Until we know who is reading, show nobody's answers and save nothing. */
+  const blocked =
+    sync.mode === "checking" || sync.mode === "switched" || sync.mode === "offline" || (sync.mode === "expired" && !sync.email);
+
+  const syncLabel = {
+    checking: "Checking sign-in",
+    expired: "Sign-in expired",
+    switched: "Signed in as someone else",
+    offline: "Can't load progress",
+    local: "Saved on this device",
+    cloud: sync.status === "saving" ? "Saving" : sync.status === "error" ? "Saved on this device" : "Saved",
+  }[sync.mode];
 
   const copyAnswers = async () => {
     const out = ["Mere Christianity, step by step: my answers", ""];
@@ -653,7 +816,33 @@ export default function Session() {
 
   let body: ReactNode = null;
 
-  if (view.k === "home") {
+  if (blocked && sync.mode !== "checking") {
+    body = (
+      <>
+        <h2 ref={head} tabIndex={-1}>
+          {sync.mode === "offline" ? "Your progress didn't load" : "Sign in to keep going"}
+        </h2>
+        <p className="mc-lead">
+          {sync.mode === "offline"
+            ? "This is usually a connection problem. Your saved answers are safe."
+            : sync.mode === "switched"
+              ? "Someone else signed in on this browser. Reload to see the answers that go with that sign-in."
+              : "Your sign-in has expired. Reload the page to sign in and pick up where you left off."}
+        </p>
+        <div className="mc-actions">
+          <button type="button" className="mc-btn" onClick={() => window.location.reload()}>
+            {sync.mode === "offline" ? "Try again" : "Reload"}
+          </button>
+        </div>
+      </>
+    );
+  } else if (blocked && view.k !== "home") {
+    body = (
+      <p className="mc-lead" role="status">
+        Loading your progress
+      </p>
+    );
+  } else if (view.k === "home") {
     body = (
       <>
         <h2 ref={head} tabIndex={-1}>
@@ -669,10 +858,27 @@ export default function Session() {
           <li>See Lewis&apos;s point in a few sentences.</li>
           <li>Decide whether that link holds. If it breaks, dig into why.</li>
         </ul>
+        {claim ? (
+          <div className="mc-try">
+            <p>
+              This browser has answers saved from before you signed in, with {Object.keys(claim.v).length} of {N} links
+              marked. Are they yours?
+            </p>
+            <div className="mc-actions">
+              <button type="button" className="mc-btn" onClick={claimProgress}>
+                Yes, use them
+              </button>
+              <button type="button" className="mc-btn alt" onClick={dismissClaim}>
+                No, start fresh
+              </button>
+            </div>
+          </div>
+        ) : null}
         <div className="mc-actions">
           <button
             type="button"
             className="mc-btn"
+            disabled={blocked}
             onClick={() => (started && !next ? go({ k: "chain" }) : openStep(next || 1))}
           >
             {!started ? "Start" : next ? `Continue at step ${next}` : "See your chain"}
@@ -718,7 +924,9 @@ export default function Session() {
           {sync.mode === "cloud" ? (
             <>
               {" "}
-              <a href="/cdn-cgi/access/logout">Sign out</a>
+              <a href="/cdn-cgi/access/logout" onClick={forgetOnSignOut}>
+                Sign out
+              </a>
             </>
           ) : null}
         </p>
@@ -938,6 +1146,9 @@ export default function Session() {
     const open = ns.filter((n) => p.v[n] === "u").length;
     const broke = ns.filter((n) => p.v[n] === "b").length;
     const last = pi === PARTS.length - 1;
+    const unmarked = ns.filter((n) => !p.v[n]).length;
+    const total = STEPS.filter((_, i) => p.v[i + 1]).length;
+    const unfinished = last && !!next;
     body = (
       <>
         <p className="mc-meta">
@@ -946,7 +1157,13 @@ export default function Session() {
           </span>
         </p>
         <h2 ref={head} tabIndex={-1}>
-          {last ? "You've walked the whole chain" : `Part ${PARTS[pi].n} done`}
+          {unfinished
+            ? "That's the last step"
+            : last
+              ? "You've walked the whole chain"
+              : unmarked
+                ? `End of Part ${PARTS[pi].n}`
+                : `Part ${PARTS[pi].n} done`}
         </h2>
         <p className="mc-claim">{PARTS[pi].done}</p>
         <ul className="mc-tally">
@@ -965,8 +1182,26 @@ export default function Session() {
             <b>{broke}</b> broken
           </li>
         </ul>
+        {unfinished ? (
+          <p>
+            Across the whole chain, you&apos;ve marked {total} of {N} links. The first one still open is step {next}.
+          </p>
+        ) : unmarked ? (
+          <p>
+            {unmarked} {unmarked === 1 ? "link" : "links"} in this part {unmarked === 1 ? "is" : "are"} still unmarked.
+          </p>
+        ) : null}
         <div className="mc-actions">
-          {last ? (
+          {unfinished ? (
+            <>
+              <button type="button" className="mc-btn" onClick={() => openStep(next)}>
+                Go to step {next}
+              </button>
+              <button type="button" className="mc-btn alt" onClick={() => go({ k: "chain" })}>
+                See your chain so far
+              </button>
+            </>
+          ) : last ? (
             <button type="button" className="mc-btn" onClick={() => go({ k: "chain" })}>
               See your whole chain
             </button>
